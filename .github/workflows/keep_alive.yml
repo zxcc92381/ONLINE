@@ -35,6 +35,7 @@ jobs:
           python -m playwright install --with-deps chromium
 
       - name: Restore encrypted browser sessions
+        id: restore
         env:
           STATE_ENC_KEY: ${{ secrets.STATE_ENC_KEY }}
         run: python runner/state_crypto.py decrypt
@@ -49,24 +50,32 @@ jobs:
           GEMINI_API_KEYS: ${{ secrets.GEMINI_API_KEYS }}
         run: python runner/run_task.py
 
+      # Never attempt to encrypt or commit if restore failed. This prevents
+      # a missing/wrong key from being followed by destructive cleanup.
       - name: Encrypt browser sessions
-        if: always()
+        id: encrypt
+        if: always() && steps.restore.outcome == 'success'
         env:
           STATE_ENC_KEY: ${{ secrets.STATE_ENC_KEY }}
         run: python runner/state_crypto.py encrypt
 
       - name: Commit encrypted browser sessions
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
+        if: always() && steps.encrypt.outcome == 'success'
         run: |
+          set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add state_*.enc gemini_index.txt 2>/dev/null || true
-          git rm -f state.enc state2.enc 2>/dev/null || true
+          shopt -s nullglob
+          state_files=(state_*.enc)
+          if (( ${#state_files[@]} )); then
+            git add -- "${state_files[@]}"
+          fi
+          if [[ -f gemini_index.txt ]]; then
+            git add -- gemini_index.txt
+          fi
           if git diff --cached --quiet; then
             echo "No encrypted session changes."
             exit 0
           fi
           git commit -m "Update encrypted LemeHost sessions [skip ci]"
-          git push origin HEAD:${GITHUB_REF_NAME}
+          git push origin "HEAD:${GITHUB_REF_NAME}"
