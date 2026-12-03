@@ -1,0 +1,7 @@
+# Never commit plaintext browser sessions or local secrets
+state_*.json
+state.json
+state2.json
+config.php
+*.tmp
+__pycache__/
