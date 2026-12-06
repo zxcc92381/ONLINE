@@ -2,7 +2,7 @@
 import os
 import sys
 
-# ۱. خاموش کردن وارنینگ‌های اضافی ONNX
+# ۱. خاموش کردن وارنینگ‌های گرافیک ONNX
 os.environ["ORT_LOGGING_LEVEL"] = "3"
 
 import io
@@ -24,7 +24,6 @@ try:
     import ddddocr
     OCR_ENGINE = ddddocr.DdddOcr(show_ad=False)
 except Exception as e:
-    print(f"⚠️ [OCR Init] ddddocr بارگذاری نشد: {e}")
     OCR_ENGINE = None
 
 RELAY_URL = os.environ.get("RELAY_URL", "https://relay.litebase.ir/lemeonline/?action=export").strip()
@@ -42,7 +41,7 @@ def log(tag: str, msg: str):
 def send_telegram(text: str):
     log("NOTIFY", text)
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
-        log("TG-WARN", "توکن یا چت‌آیدی تلگرام ست نشده است؛ ارسال نوتیفیکیشن لغو شد.")
+        log("TG-WARN", "توکن یا چت‌آیدی ست نشده است.")
         return
 
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
@@ -51,7 +50,7 @@ def send_telegram(text: str):
         req = urllib.request.Request(url, data=payload)
         urllib.request.urlopen(req, timeout=12)
     except Exception as e:
-        log("TG-ERROR", f"ارسال پیام به تلگرام شکست خورد: {e}")
+        log("TG-ERROR", f"ارسال تلگرام ناموفق: {e}")
 
 
 def send_telegram_photo(image_bytes: bytes, caption: str = ""):
@@ -60,18 +59,18 @@ def send_telegram_photo(image_bytes: bytes, caption: str = ""):
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendPhoto"
     boundary = uuid.uuid4().hex
     body = bytearray()
-    body.extend(f"--{boundary}\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n{TELEGRAM_CHAT_ID}\r\n".encode())
+    body.extend(f"--{boundary}\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n{TELEGRAM_CHAT_ID}\r\n".encode("utf-8"))
     if caption:
-        body.extend(f"--{boundary}\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\n{caption}\r\n".encode())
-    body.extend(f"--{boundary}\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"captcha.png\"\r\nContent-Type: image/png\r\n\r\n".encode())
+        body.extend(f"--{boundary}\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\n{caption}\r\n".encode("utf-8"))
+    body.extend(f"--{boundary}\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"captcha.png\"\r\nContent-Type: image/png\r\n\r\n".encode("utf-8"))
     body.extend(image_bytes)
-    body.extend(f"\r\n--{boundary}--\r\n".encode())
+    body.extend(f"\r\n--{boundary}--\r\n".encode("utf-8"))
 
     req = urllib.request.Request(url, data=bytes(body), headers={'Content-Type': f'multipart/form-data; boundary={boundary}'})
     try:
         urllib.request.urlopen(req, timeout=15)
     except Exception as e:
-        log("TG-ERROR", f"ارسال تصویر به تلگرام شکست خورد: {e}")
+        log("TG-ERROR", f"ارسال عکس به تلگرام ناموفق: {e}")
 
 
 def wait_for_telegram_captcha_reply(timeout_sec: int = 150) -> Optional[str]:
@@ -87,7 +86,7 @@ def wait_for_telegram_captcha_reply(timeout_sec: int = 150) -> Optional[str]:
     except Exception:
         pass
 
-    send_telegram("⏳ <b>کپچای ورود ارسال شد.</b> لطفاً کد را در ریپلای بفرستید (حداکثر ۲.۵ دقیقه).")
+    send_telegram("⏳ <b>کپچای لاگین ارسال شد.</b> لطفاً کد را در ریپلای بفرستید (حداکثر ۲.۵ دقیقه).")
     start_time = time.time()
 
     while time.time() - start_time < timeout_sec:
@@ -108,14 +107,14 @@ def wait_for_telegram_captcha_reply(timeout_sec: int = 150) -> Optional[str]:
             pass
         time.sleep(2)
 
-    send_telegram("❌ زمان انتظار برای حل دستی کپچا به پایان رسید.")
+    send_telegram("❌ زمان انتظار برای کپچا به پایان رسید.")
     return None
 
 
 def decrypt_aes_cbc(ciphertext_b64: str, key_str: str) -> str:
     raw = base64.b64decode(ciphertext_b64)
     if len(raw) < 17:
-        raise ValueError(f"Payload too short ({len(raw)} bytes), minimum 17 bytes required.")
+        raise ValueError(f"Payload too short ({len(raw)} bytes), min 17 required.")
 
     iv = raw[:16]
     data = raw[16:]
@@ -131,21 +130,18 @@ def decrypt_aes_cbc(ciphertext_b64: str, key_str: str) -> str:
 
 
 def fetch_remote_accounts() -> List[Dict]:
-    log("DIAG", "=== بررسی متغیرهای محیطی ===")
-    log("DIAG", f"RELAY_URL: {RELAY_URL if RELAY_URL else '[خالی/ست نشده]'}")
-    log("DIAG", f"RELAY_SECRET: {'تنظیم شده (طول: ' + str(len(RELAY_SECRET)) + ')' if RELAY_SECRET else '[خالی/ست نشده!]'}")
-    log("DIAG", f"TELEGRAM_BOT_TOKEN: {'تنظیم شده' if TELEGRAM_BOT_TOKEN else '[خالی]'}")
-    log("DIAG", f"TELEGRAM_CHAT_ID: {TELEGRAM_CHAT_ID if TELEGRAM_CHAT_ID else '[خالی]'}")
+    log("DIAG", f"RELAY_URL: {RELAY_URL if RELAY_URL else '[خالی]'}")
+    log("DIAG", f"RELAY_SECRET: {'تنظیم شده (طول: ' + str(len(RELAY_SECRET)) + ')' if RELAY_SECRET else '[خالی!]'}")
 
     if not RELAY_URL or not RELAY_SECRET:
-        log("ERROR", "متغیرهای RELAY_URL یا RELAY_SECRET ست نشده‌اند. درخواست متوقف شد.")
+        log("ERROR", "متغیرهای RELAY_URL یا RELAY_SECRET خالی هستند.")
         return []
 
     target_url = RELAY_URL
     delim = "&" if "?" in target_url else "?"
     target_url = f"{target_url}{delim}token={urllib.parse.quote(RELAY_SECRET)}"
 
-    log("HTTP", f"ارسال درخواست به رله: {target_url.split('token=')[0]}token=***")
+    log("HTTP", f"ارسال درخواست به: {target_url.split('token=')[0]}token=***")
     req = urllib.request.Request(
         target_url,
         headers={
@@ -158,43 +154,33 @@ def fetch_remote_accounts() -> List[Dict]:
     try:
         with urllib.request.urlopen(req, timeout=25) as res:
             status_code = res.getcode()
-            content_type = res.headers.get("Content-Type", "")
             raw_body = res.read().decode("utf-8", errors="replace")
+            log("HTTP", f"پاسخ رله با کد {status_code}: {raw_body[:300]}")
 
-            log("HTTP", f"کد پاسخ سرور: {status_code} | نوع محتوا: {content_type}")
-            log("HTTP-BODY", f"محتوای خام دریافتی: {raw_body[:400]}")
-
-            try:
-                resp_data = json.loads(raw_body)
-            except json.JSONDecodeError as je:
-                log("ERROR", f"پاسخ سرور JSON معتبر نبود (احتمالاً صفحه خطای HTML/404/500 cPanel است): {je}")
-                return []
-
+            resp_data = json.loads(raw_body)
             if resp_data.get("status") != "success":
-                log("ERROR", f"رله وضعیت خطا برگرداند: {resp_data.get('message')}")
+                log("ERROR", f"پیام خطا از سمت رله: {resp_data.get('message')}")
                 return []
 
             if "payload" not in resp_data:
-                log("ERROR", "فیلد 'payload' در خروجی رله وجود ندارد.")
+                log("ERROR", "فیلد payload در پاسخ نبود.")
                 return []
 
-            log("CRYPTO", f"طول پی‌لود رمزشده: {len(resp_data['payload'])} کاراکتر. در حال رمزگشایی...")
             decrypted_json = decrypt_aes_cbc(resp_data["payload"], RELAY_SECRET)
-            log("CRYPTO", f"رمزگشایی موفق! داده خام: {decrypted_json}")
+            log("CRYPTO", f"داده رمزگشایی شد: {decrypted_json}")
 
             payload_obj = json.loads(decrypted_json)
             accounts = payload_obj.get("accounts", [])
-            log("PARSER", f"تعداد کل اکانت‌های استخراج‌شده: {len(accounts)}")
+            log("PARSER", f"تعداد اکانت‌های دریافت شده: {len(accounts)}")
             return accounts
 
     except urllib.error.HTTPError as he:
         body = he.read().decode("utf-8", errors="replace")
-        log("HTTP-FAIL", f"خطای سرور HTTP {he.code}: {he.reason}")
-        log("HTTP-FAIL-BODY", f"بدنه پاسخ خطای سرور: {body[:500]}")
+        log("HTTP-FAIL", f"خطای HTTP {he.code}: {body[:400]}")
     except urllib.error.URLError as ue:
-        log("NET-FAIL", f"عدم اتصال به هاست رله (DNS/Timeout/SSL): {ue.reason}")
+        log("NET-FAIL", f"عدم اتصال به رله: {ue.reason}")
     except Exception as ex:
-        log("UNEXPECTED", f"خطای ناشناخته در دریافت یا رمزگشایی: {ex}")
+        log("UNEXPECTED", f"خطا در پردازش داده رله: {ex}")
 
     return []
 
@@ -334,7 +320,8 @@ def process_account(browser, acc, idx):
                 context.close()
                 context = None
         except Exception:
-            if context: context.close()
+            if context:
+                context.close()
             context = None
 
     if context is None:
@@ -358,9 +345,19 @@ def main():
     log("SYSTEM", "🚀 اجرای چرخه همگام‌سازی آغاز شد.")
     accounts = fetch_remote_accounts()
     if not accounts:
-        log("FATAL", "هیچ حسابی دریافت نشد. چرخه متوقف شد.")
+        log("FATAL", "هیچ حسابی برای پردازش موجود نیست.")
         return
 
     log("SYSTEM", f"در حال اجرای فرآیند برای {len(accounts)} سرور...")
     with sync_playwright() as p:
-        browser = p.chromium.launch(
+        browser = p.chromium.launch(headless=True, args=["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"])
+        for idx, acc in enumerate(accounts, 1):
+            try:
+                process_account(browser, acc, idx)
+            except Exception as e:
+                log("ACC-ERROR", f"خطا روی سرور {acc.get('name')}: {e}")
+        browser.close()
+
+
+if __name__ == "__main__":
+    main()
