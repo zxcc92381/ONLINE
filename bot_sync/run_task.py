@@ -1,8 +1,8 @@
-# language: Python, file: run_task.py, target: Linux / Windows
+# language: Python, file: bot_sync/run_task.py, target: Ubuntu 24.04 / Windows
 import os
 import sys
 
-# ۱. جلوگیری کامل از لاگ‌های اضافی و وارنینگ GPU کتابخانه ONNX
+# ۱. خاموش کردن وارنینگ‌های اضافی ONNX
 os.environ["ORT_LOGGING_LEVEL"] = "3"
 
 import io
@@ -14,16 +14,17 @@ import uuid
 import hashlib
 import urllib.parse
 import urllib.request
+import urllib.error
 from typing import List, Dict, Optional
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives import padding
 from playwright.sync_api import sync_playwright
 
-# بارگذاری OCR بدون ایجاد صدا روی کنسول
 try:
     import ddddocr
     OCR_ENGINE = ddddocr.DdddOcr(show_ad=False)
 except Exception as e:
+    print(f"⚠️ [OCR Init] ddddocr بارگذاری نشد: {e}")
     OCR_ENGINE = None
 
 RELAY_URL = os.environ.get("RELAY_URL", "https://relay.litebase.ir/lemeonline/?action=export").strip()
@@ -33,17 +34,24 @@ TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
 LOGIN_URL = "https://lemehost.com/site/login"
 
 
+def log(tag: str, msg: str):
+    timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
+    print(f"[{timestamp}] [{tag}] {msg}", flush=True)
+
+
 def send_telegram(text: str):
-    print(text)
+    log("NOTIFY", text)
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
+        log("TG-WARN", "توکن یا چت‌آیدی تلگرام ست نشده است؛ ارسال نوتیفیکیشن لغو شد.")
         return
+
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
     payload = urllib.parse.urlencode({"chat_id": TELEGRAM_CHAT_ID, "text": text, "parse_mode": "HTML"}).encode("utf-8")
     try:
         req = urllib.request.Request(url, data=payload)
         urllib.request.urlopen(req, timeout=12)
     except Exception as e:
-        print(f"Telegram notify error: {e}")
+        log("TG-ERROR", f"ارسال پیام به تلگرام شکست خورد: {e}")
 
 
 def send_telegram_photo(image_bytes: bytes, caption: str = ""):
@@ -63,11 +71,10 @@ def send_telegram_photo(image_bytes: bytes, caption: str = ""):
     try:
         urllib.request.urlopen(req, timeout=15)
     except Exception as e:
-        print(f"Telegram photo error: {e}")
+        log("TG-ERROR", f"ارسال تصویر به تلگرام شکست خورد: {e}")
 
 
 def wait_for_telegram_captcha_reply(timeout_sec: int = 150) -> Optional[str]:
-    """دریافت پاسخ متنی کپچای لاگین از تلگرام به شکل Long Polling"""
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
         return None
 
@@ -106,10 +113,9 @@ def wait_for_telegram_captcha_reply(timeout_sec: int = 150) -> Optional[str]:
 
 
 def decrypt_aes_cbc(ciphertext_b64: str, key_str: str) -> str:
-    """رمزگشایی استاندارد AES-256-CBC هماهنگ با OpenSSL PHP"""
     raw = base64.b64decode(ciphertext_b64)
     if len(raw) < 17:
-        raise ValueError("Invalid payload length")
+        raise ValueError(f"Payload too short ({len(raw)} bytes), minimum 17 bytes required.")
 
     iv = raw[:16]
     data = raw[16:]
@@ -125,32 +131,75 @@ def decrypt_aes_cbc(ciphertext_b64: str, key_str: str) -> str:
 
 
 def fetch_remote_accounts() -> List[Dict]:
-    """دریافت لیست امن سرورها از رله cPanel"""
+    log("DIAG", "=== بررسی متغیرهای محیطی ===")
+    log("DIAG", f"RELAY_URL: {RELAY_URL if RELAY_URL else '[خالی/ست نشده]'}")
+    log("DIAG", f"RELAY_SECRET: {'تنظیم شده (طول: ' + str(len(RELAY_SECRET)) + ')' if RELAY_SECRET else '[خالی/ست نشده!]'}")
+    log("DIAG", f"TELEGRAM_BOT_TOKEN: {'تنظیم شده' if TELEGRAM_BOT_TOKEN else '[خالی]'}")
+    log("DIAG", f"TELEGRAM_CHAT_ID: {TELEGRAM_CHAT_ID if TELEGRAM_CHAT_ID else '[خالی]'}")
+
     if not RELAY_URL or not RELAY_SECRET:
-        print("⚠️ RELAY_URL یا RELAY_SECRET ست نشده است.")
+        log("ERROR", "متغیرهای RELAY_URL یا RELAY_SECRET ست نشده‌اند. درخواست متوقف شد.")
         return []
 
     target_url = RELAY_URL
     delim = "&" if "?" in target_url else "?"
     target_url = f"{target_url}{delim}token={urllib.parse.quote(RELAY_SECRET)}"
 
-    req = urllib.request.Request(target_url, headers={"Authorization": f"Bearer {RELAY_SECRET}"})
+    log("HTTP", f"ارسال درخواست به رله: {target_url.split('token=')[0]}token=***")
+    req = urllib.request.Request(
+        target_url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) LemeSync/1.0",
+            "Authorization": f"Bearer {RELAY_SECRET}",
+            "Accept": "application/json"
+        }
+    )
+
     try:
-        with urllib.request.urlopen(req, timeout=20) as res:
-            resp_data = json.loads(res.read().decode())
-            if resp_data.get("status") == "success" and "payload" in resp_data:
-                decrypted_json = decrypt_aes_cbc(resp_data["payload"], RELAY_SECRET)
-                payload_obj = json.loads(decrypted_json)
-                return payload_obj.get("accounts", [])
-            else:
-                send_telegram(f"⚠️ خطای رله: {resp_data.get('message')}")
-    except Exception as e:
-        send_telegram(f"⚠️ خطا در خواندن اکانت‌ها از رله: {e}")
+        with urllib.request.urlopen(req, timeout=25) as res:
+            status_code = res.getcode()
+            content_type = res.headers.get("Content-Type", "")
+            raw_body = res.read().decode("utf-8", errors="replace")
+
+            log("HTTP", f"کد پاسخ سرور: {status_code} | نوع محتوا: {content_type}")
+            log("HTTP-BODY", f"محتوای خام دریافتی: {raw_body[:400]}")
+
+            try:
+                resp_data = json.loads(raw_body)
+            except json.JSONDecodeError as je:
+                log("ERROR", f"پاسخ سرور JSON معتبر نبود (احتمالاً صفحه خطای HTML/404/500 cPanel است): {je}")
+                return []
+
+            if resp_data.get("status") != "success":
+                log("ERROR", f"رله وضعیت خطا برگرداند: {resp_data.get('message')}")
+                return []
+
+            if "payload" not in resp_data:
+                log("ERROR", "فیلد 'payload' در خروجی رله وجود ندارد.")
+                return []
+
+            log("CRYPTO", f"طول پی‌لود رمزشده: {len(resp_data['payload'])} کاراکتر. در حال رمزگشایی...")
+            decrypted_json = decrypt_aes_cbc(resp_data["payload"], RELAY_SECRET)
+            log("CRYPTO", f"رمزگشایی موفق! داده خام: {decrypted_json}")
+
+            payload_obj = json.loads(decrypted_json)
+            accounts = payload_obj.get("accounts", [])
+            log("PARSER", f"تعداد کل اکانت‌های استخراج‌شده: {len(accounts)}")
+            return accounts
+
+    except urllib.error.HTTPError as he:
+        body = he.read().decode("utf-8", errors="replace")
+        log("HTTP-FAIL", f"خطای سرور HTTP {he.code}: {he.reason}")
+        log("HTTP-FAIL-BODY", f"بدنه پاسخ خطای سرور: {body[:500]}")
+    except urllib.error.URLError as ue:
+        log("NET-FAIL", f"عدم اتصال به هاست رله (DNS/Timeout/SSL): {ue.reason}")
+    except Exception as ex:
+        log("UNEXPECTED", f"خطای ناشناخته در دریافت یا رمزگشایی: {ex}")
+
     return []
 
 
 def solve_extend_captcha_auto(image_bytes: bytes) -> str:
-    """حل اتوماتیک کپچای تمدید سرور با OCR محلی"""
     if OCR_ENGINE is None:
         return ""
     try:
@@ -306,24 +355,12 @@ def process_account(browser, acc, idx):
 
 
 def main():
+    log("SYSTEM", "🚀 اجرای چرخه همگام‌سازی آغاز شد.")
     accounts = fetch_remote_accounts()
     if not accounts:
-        send_telegram("⚠️ هیچ سروری در پنل رله ثبت نشده است یا دسترسی مسدود است.")
+        log("FATAL", "هیچ حسابی دریافت نشد. چرخه متوقف شد.")
         return
 
-    send_telegram(f"🚀 پردازش {len(accounts)} سرور آغاز شد...")
+    log("SYSTEM", f"در حال اجرای فرآیند برای {len(accounts)} سرور...")
     with sync_playwright() as p:
         browser = p.chromium.launch(
-            headless=True,
-            args=["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"]
-        )
-        for idx, acc in enumerate(accounts, 1):
-            try:
-                process_account(browser, acc, idx)
-            except Exception as e:
-                send_telegram(f"❌ خطا روی سرور {acc.get('name')}: {e}")
-        browser.close()
-
-
-if __name__ == "__main__":
-    main()
