@@ -1,11 +1,17 @@
-# language: Python, file: run_task.py, target: Ubuntu 24.04 / Windows
-import io
+# language: Python, file: run_task.py, target: Linux / Windows
 import os
+import sys
+
+# ۱. جلوگیری کامل از لاگ‌های اضافی و وارنینگ GPU کتابخانه ONNX
+os.environ["ORT_LOGGING_LEVEL"] = "3"
+
+import io
 import re
 import json
 import base64
 import time
 import uuid
+import hashlib
 import urllib.parse
 import urllib.request
 from typing import List, Dict, Optional
@@ -13,10 +19,11 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives import padding
 from playwright.sync_api import sync_playwright
 
+# بارگذاری OCR بدون ایجاد صدا روی کنسول
 try:
     import ddddocr
     OCR_ENGINE = ddddocr.DdddOcr(show_ad=False)
-except Exception:
+except Exception as e:
     OCR_ENGINE = None
 
 RELAY_URL = os.environ.get("RELAY_URL", "https://relay.litebase.ir/lemeonline/?action=export").strip()
@@ -60,11 +67,10 @@ def send_telegram_photo(image_bytes: bytes, caption: str = ""):
 
 
 def wait_for_telegram_captcha_reply(timeout_sec: int = 150) -> Optional[str]:
-    """Long-polling تلگرام برای دریافت پاسخ متنی کپچا از طرف ادمین"""
+    """دریافت پاسخ متنی کپچای لاگین از تلگرام به شکل Long Polling"""
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
         return None
 
-    # دریافت آخرین update_id جاری برای جلوگیری از خواندن پیام‌های قدیمی
     offset = 0
     try:
         up_url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/getUpdates?offset=-1"
@@ -74,8 +80,8 @@ def wait_for_telegram_captcha_reply(timeout_sec: int = 150) -> Optional[str]:
     except Exception:
         pass
 
+    send_telegram("⏳ <b>کپچای ورود ارسال شد.</b> لطفاً کد را در ریپلای بفرستید (حداکثر ۲.۵ دقیقه).")
     start_time = time.time()
-    send_telegram("⏳ <b>کپچای لاگین ارسال شد.</b> لطفاً کد را در ریپلای بفرستید (حداکثر ۲.۵ دقیقه).")
 
     while time.time() - start_time < timeout_sec:
         try:
@@ -89,49 +95,62 @@ def wait_for_telegram_captcha_reply(timeout_sec: int = 150) -> Optional[str]:
                     chat_id = str(msg.get("chat", {}).get("id", ""))
                     if chat_id == TELEGRAM_CHAT_ID and "text" in msg:
                         solution = msg["text"].strip()
-                        send_telegram(f"✅ کد دریافتی: <code>{solution}</code> - در حال ارسال به فرم...")
+                        send_telegram(f"✅ کد کپچا دریافت شد: <code>{solution}</code>")
                         return solution
         except Exception:
             pass
         time.sleep(2)
 
-    send_telegram("❌ زمان انتظار برای دریافت کد کپچا به پایان رسید.")
+    send_telegram("❌ زمان انتظار برای حل دستی کپچا به پایان رسید.")
     return None
 
 
 def decrypt_aes_cbc(ciphertext_b64: str, key_str: str) -> str:
+    """رمزگشایی استاندارد AES-256-CBC هماهنگ با OpenSSL PHP"""
     raw = base64.b64decode(ciphertext_b64)
-    iv, data = raw.split(b"::", 1)
-    key = key_str.encode("utf-8")[:32].ljust(32, b"\0")
+    if len(raw) < 17:
+        raise ValueError("Invalid payload length")
+
+    iv = raw[:16]
+    data = raw[16:]
+
+    key = hashlib.sha256(key_str.encode("utf-8")).digest()
     cipher = Cipher(algorithms.AES(key), modes.CBC(iv))
     decryptor = cipher.decryptor()
     padded = decryptor.update(data) + decryptor.finalize()
+
     unpadder = padding.PKCS7(128).unpadder()
     unpadded = unpadder.update(padded) + unpadder.finalize()
     return unpadded.decode("utf-8")
 
 
 def fetch_remote_accounts() -> List[Dict]:
-    """دریافت لیست اکانت‌ها از رله cPanel به صورت رمزگذاری شده"""
+    """دریافت لیست امن سرورها از رله cPanel"""
     if not RELAY_URL or not RELAY_SECRET:
-        print("⚠️ RELAY_URL or RELAY_SECRET not set. Falling back to local env if available.")
+        print("⚠️ RELAY_URL یا RELAY_SECRET ست نشده است.")
         return []
 
-    req = urllib.request.Request(RELAY_URL, headers={"Authorization": f"Bearer {RELAY_SECRET}"})
+    target_url = RELAY_URL
+    delim = "&" if "?" in target_url else "?"
+    target_url = f"{target_url}{delim}token={urllib.parse.quote(RELAY_SECRET)}"
+
+    req = urllib.request.Request(target_url, headers={"Authorization": f"Bearer {RELAY_SECRET}"})
     try:
         with urllib.request.urlopen(req, timeout=20) as res:
-            data = json.loads(res.read().decode())
-            if data.get("status") == "success" and "payload" in data:
-                decrypted_json = decrypt_aes_cbc(data["payload"], RELAY_SECRET)
+            resp_data = json.loads(res.read().decode())
+            if resp_data.get("status") == "success" and "payload" in resp_data:
+                decrypted_json = decrypt_aes_cbc(resp_data["payload"], RELAY_SECRET)
                 payload_obj = json.loads(decrypted_json)
                 return payload_obj.get("accounts", [])
+            else:
+                send_telegram(f"⚠️ خطای رله: {resp_data.get('message')}")
     except Exception as e:
-        send_telegram(f"⚠️ Relay fetch failed: {e}")
+        send_telegram(f"⚠️ خطا در خواندن اکانت‌ها از رله: {e}")
     return []
 
 
 def solve_extend_captcha_auto(image_bytes: bytes) -> str:
-    """کپچای تمدید زمان: کامپیوتر خودش با ddddocr حل می‌کند"""
+    """حل اتوماتیک کپچای تمدید سرور با OCR محلی"""
     if OCR_ENGINE is None:
         return ""
     try:
@@ -165,7 +184,7 @@ def login_flow(page, username, password, acc_name):
     page.wait_for_timeout(2000)
 
     if "login" not in page.url.lower():
-        send_telegram(f"[{acc_name}] پیش‌تر لاگین شده و سشن معتبر است.")
+        send_telegram(f"[{acc_name}] سشن از پیش فعال است.")
         return
 
     page.fill('input[name*="login"], input[name*="username"], input[type="text"], input[type="email"]', username)
@@ -174,10 +193,10 @@ def login_flow(page, username, password, acc_name):
     captcha_img = page.locator('img[src*="captcha"], #loginform-captcha-image')
     if captcha_img.is_visible(timeout=3000):
         img_bytes = captcha_img.first.screenshot()
-        send_telegram_photo(img_bytes, f"کپچای لاگین اکانت: {acc_name}")
+        send_telegram_photo(img_bytes, f"کپچای لاگین سرور: {acc_name}")
         manual_code = wait_for_telegram_captcha_reply()
         if not manual_code:
-            raise RuntimeError(f"عدم دریافت کپچای لاگین برای {acc_name}")
+            raise RuntimeError(f"کپچا وارد نشد برای اکانت {acc_name}")
 
         page.fill('input[name*="captcha"], #loginform-verifycode', manual_code)
 
@@ -192,10 +211,10 @@ def extend_time(page, acc_name: str) -> bool:
 
     remaining = get_remaining_minutes(page)
     if remaining >= 29:
-        send_telegram(f"[{acc_name}] زمان کافی است ({remaining} دقیقه). نیازی به تمدید نیست.")
+        send_telegram(f"[{acc_name}] زمان کافی است ({remaining} دقیقه).")
         return True
 
-    send_telegram(f"[{acc_name}] زمان فعلی: {remaining} دقیقه. شروع تمدید اتوماتیک...")
+    send_telegram(f"[{acc_name}] زمان فعلی: {remaining} دقیقه. آغاز فرآیند تمدید اتوماتیک...")
 
     for attempt in range(1, 10):
         try:
@@ -220,7 +239,7 @@ def extend_time(page, acc_name: str) -> bool:
                         return True
             page.reload(wait_until="domcontentloaded", timeout=30000)
             page.wait_for_timeout(2500)
-        except Exception as e:
+        except Exception:
             time.sleep(2)
 
     return False
@@ -240,7 +259,7 @@ def start_server_if_stopped(page, acc_name: str) -> bool:
 
         start_btn = page.locator('button[data-state="start"]')
         if start_btn.is_visible(timeout=3000) and not start_btn.is_disabled():
-            send_telegram(f"⚡ [{acc_name}] سرور خاموش بود؛ در حال روشن کردن...")
+            send_telegram(f"⚡ [{acc_name}] سرور متوقف بود، در حال روشن کردن...")
             start_btn.click(force=True)
             page.wait_for_timeout(4000)
             return True
@@ -289,10 +308,10 @@ def process_account(browser, acc, idx):
 def main():
     accounts = fetch_remote_accounts()
     if not accounts:
-        send_telegram("⚠️ هیچ اکانتی در رله یا تنظیمات یافت نشد.")
+        send_telegram("⚠️ هیچ سروری در پنل رله ثبت نشده است یا دسترسی مسدود است.")
         return
 
-    send_telegram(f"🚀 شروع اجرای چرخه برای {len(accounts)} اکانت...")
+    send_telegram(f"🚀 پردازش {len(accounts)} سرور آغاز شد...")
     with sync_playwright() as p:
         browser = p.chromium.launch(
             headless=True,
@@ -302,7 +321,7 @@ def main():
             try:
                 process_account(browser, acc, idx)
             except Exception as e:
-                send_telegram(f"❌ خطا روی اکانت {acc.get('name')}: {e}")
+                send_telegram(f"❌ خطا روی سرور {acc.get('name')}: {e}")
         browser.close()
 
 
