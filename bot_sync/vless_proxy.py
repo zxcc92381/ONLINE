@@ -89,12 +89,14 @@ def parse_vless_uri(uri: str) -> Dict[str, Any]:
 
 
 def build_xray_config(vless: Dict[str, Any], http_port: int, socks_port: int) -> Dict[str, Any]:
-    user_obj: Dict[str, Any] = {
+    vless_settings: Dict[str, Any] = {
+        "address": vless["address"],
+        "port": vless["port"],
         "id": vless["uuid"],
         "encryption": vless["encryption"],
     }
     if vless.get("flow"):
-        user_obj["flow"] = vless["flow"]
+        vless_settings["flow"] = vless["flow"]
 
     stream_settings: Dict[str, Any] = {
         "network": vless["network"],
@@ -104,8 +106,9 @@ def build_xray_config(vless: Dict[str, Any], http_port: int, socks_port: int) ->
     if vless["security"] == "tls":
         tls_settings: Dict[str, Any] = {
             "serverName": vless["sni"] or vless["address"],
-            "allowInsecure": bool(vless["allow_insecure"]),
         }
+        if vless["allow_insecure"]:
+            tls_settings["allowInsecure"] = True
         if vless["fp"]:
             tls_settings["fingerprint"] = vless["fp"]
         if vless["alpn"]:
@@ -124,7 +127,7 @@ def build_xray_config(vless: Dict[str, Any], http_port: int, socks_port: int) ->
     if vless["network"] == "ws":
         ws_settings: Dict[str, Any] = {"path": vless["path"]}
         if vless["host"]:
-            ws_settings["headers"] = {"Host": vless["host"]}
+            ws_settings["host"] = vless["host"]
         stream_settings["wsSettings"] = ws_settings
     elif vless["network"] == "grpc":
         stream_settings["grpcSettings"] = {"serviceName": vless["service_name"]}
@@ -151,15 +154,7 @@ def build_xray_config(vless: Dict[str, Any], http_port: int, socks_port: int) ->
             {
                 "tag": "proxy",
                 "protocol": "vless",
-                "settings": {
-                    "vnext": [
-                        {
-                            "address": vless["address"],
-                            "port": vless["port"],
-                            "users": [user_obj],
-                        }
-                    ]
-                },
+                "settings": vless_settings,
                 "streamSettings": stream_settings,
             },
             {
@@ -178,6 +173,7 @@ def build_xray_config(vless: Dict[str, Any], http_port: int, socks_port: int) ->
             ],
         },
     }
+
 
 
 def find_xray_binary() -> str:
