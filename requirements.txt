@@ -1,0 +1,4 @@
+playwright>=1.48.0
+ddddocr>=1.4.11
+Pillow>=10.0.0
+cryptography>=42.0.0
